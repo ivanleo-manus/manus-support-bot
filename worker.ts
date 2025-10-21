@@ -287,13 +287,46 @@ async function handleManusTask(
     // Add checkmark reaction
     await addReaction(env.SLACK_BOT_TOKEN, channel, threadTs, 'white_check_mark');
 
+    // Upload files if any
+    const files = output
+      .filter((msg) => msg.role === 'assistant')
+      .flatMap((msg) => {
+        return msg.content
+          .filter((c) => c.type === 'output_file' && c.fileUrl)
+          .map((c) => ({ url: c.fileUrl!, name: c.fileName || 'file' }));
+      });
+
+    console.log('Files to upload:', files.length);
+
     // Post final result
-    await postMessage(
-      env.SLACK_BOT_TOKEN,
-      channel,
-      `✅ Task completed: ${taskUrl}\n\n*Result:*\n${result.substring(0, 3000)}${result.length > 3000 ? '...\n\n_See full result at task URL_' : ''}`,
-      threadTs
-    );
+    const resultText = `✅ Task completed: ${taskUrl}\n\n*Result:*\n${result}`;
+    
+    if (files.length > 0) {
+      // Upload files to Slack
+      for (const file of files) {
+        await uploadFileToSlack(
+          env.SLACK_BOT_TOKEN,
+          channel,
+          file.url,
+          file.name,
+          threadTs
+        );
+      }
+      
+      await postMessage(
+        env.SLACK_BOT_TOKEN,
+        channel,
+        resultText + `\n\n📎 ${files.length} file(s) attached above`,
+        threadTs
+      );
+    } else {
+      await postMessage(
+        env.SLACK_BOT_TOKEN,
+        channel,
+        resultText,
+        threadTs
+      );
+    }
 
     console.log('handleManusTask completed successfully');
   } catch (error) {
@@ -371,6 +404,47 @@ async function removeReaction(
       name,
     }),
   });
+}
+
+async function uploadFileToSlack(
+  token: string,
+  channel: string,
+  fileUrl: string,
+  fileName: string,
+  threadTs?: string
+): Promise<void> {
+  try {
+    // Download file from URL
+    const fileResponse = await fetch(fileUrl);
+    if (!fileResponse.ok) {
+      console.error('Failed to download file:', fileUrl);
+      return;
+    }
+
+    const fileBlob = await fileResponse.blob();
+    const formData = new FormData();
+    formData.append('file', fileBlob, fileName);
+    formData.append('channels', channel);
+    if (threadTs) {
+      formData.append('thread_ts', threadTs);
+    }
+
+    const response = await fetch('https://slack.com/api/files.upload', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+      },
+      body: formData,
+    });
+
+    const data = await response.json();
+    console.log('Upload file response:', JSON.stringify(data, null, 2));
+    if (!data.ok) {
+      console.error('Slack file upload error:', data.error);
+    }
+  } catch (error) {
+    console.error('Error uploading file to Slack:', error);
+  }
 }
 
 function sleep(ms: number): Promise<void> {
